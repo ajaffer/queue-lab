@@ -4,9 +4,8 @@ A queue benchmark harness: the *same* notification fan-out workload run through 
 backends behind *one* explicit messaging contract, compared on latency, throughput, loss, backlog,
 retry, ordering, and failure behavior from real runs.
 
-The authoritative design lives under `planning/v2/` (`01_PROJECT.md`, `02_ARCHITECTURE.md`,
-`03_PHASED_PLAN.md`). See [`docs/diagrams/architecture.md`](docs/diagrams/architecture.md) for
-diagrams of the contract as coded and the target fan-out pipeline.
+See [`docs/diagrams/architecture.md`](docs/diagrams/architecture.md) for diagrams of the contract
+as coded and the target fan-out pipeline.
 
 ## Status
 
