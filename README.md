@@ -72,13 +72,12 @@ multi-region behavior — if built — is *simulated* with logical regions and f
 
 ## Status
 
-**Phase 1 — messaging contract.** The `MessageBus` port (envelopes, handler results, capabilities,
-per-subscriber stats) with an in-memory implementation, a `SubscriberRegistry`, the deterministic
-`IdempotencyKey`, and contract tests covering ACK/RETRY/DLQ, duplicate message ids, and stats — all
-passing without any real backend.
-
-Phase 0 (repository setup) provides the runnable Spring Boot skeleton with Actuator + Prometheus,
-the `Event`/`Delivery` domain records, and a single-node Kafka (KRaft) Docker Compose service.
+The fan-out pipeline (ingestion → fan-out → delivery) runs on one `MessageBus` contract across an
+**in-memory** bus, **Redis Pub/Sub**, and **Kafka** (raw producer/consumer), with loss measured from
+the edge and a capability-gated contract test each backend must pass. A load suite drives baseline and
+slow-consumer scenarios and records the measured comparison in [`FINDINGS.md`](FINDINGS.md) — the
+headline: under a slow consumer Redis drops ~93% of deliveries while Kafka loses none, holding them as
+backlog.
 
 ## Prerequisites
 
@@ -87,10 +86,17 @@ the `Event`/`Delivery` domain records, and a single-node Kafka (KRaft) Docker Co
 
 ## Common commands
 
-Run the test suite (includes the context-load smoke test):
+Run the fast unit tests (no Docker needed):
 
 ```bash
 ./mvnw test
+```
+
+Run the full suite including the Testcontainers integration tests against real Redis and Kafka
+(requires Docker):
+
+```bash
+./mvnw verify
 ```
 
 Run the application (exposes Actuator health and the Prometheus scrape endpoint):
@@ -105,4 +111,34 @@ Start the local Kafka broker (reachable on `localhost:9092`):
 
 ```bash
 docker compose up -d
+```
+
+## Reproducing the findings
+
+The measured scenarios behind [`FINDINGS.md`](FINDINGS.md) are Testcontainers integration tests that
+print each result as a Markdown table row. **Docker must be running.**
+
+Apples-to-apples comparison — identical slow-consumer load on Redis and Kafka, measured in the same
+fixed time window:
+
+```bash
+./mvnw verify -Dit.test=FixedWindowComparisonIT 2>&1 | grep -E '^\| '
+```
+
+All load-suite rows — baseline and slow-consumer across in-memory, Redis, and Kafka:
+
+```bash
+./mvnw verify 2>&1 | grep -E '^\| (in-memory|redis-pubsub|kafka) \|'
+```
+
+A single backend's load suite:
+
+```bash
+./mvnw verify -Dit.test=KafkaLoadSuiteIT   # or RedisLoadSuiteIT
+```
+
+The printed rows are headerless; the columns are:
+
+```
+| backend | scenario | expected | delivered | permanentLoss | recoverableBacklog | deadLettered | p50ms | p99ms |
 ```
