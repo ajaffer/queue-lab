@@ -1,0 +1,87 @@
+# Findings
+
+Measured behavior of the same notification fan-out workload run through different queue backends
+behind one `MessageBus` contract. Loss is measured **from the edge** — expected delivery ids minus
+observed successful and dead-lettered ids in the result ledger — not from any backend's own counters.
+
+Reproduce with `./mvnw verify` (unit tests run Docker-free via `./mvnw test`; the measured runs below
+are the Testcontainers integration tests under `verify`).
+
+## Measured results
+
+| Backend | Scenario | Fan-out | Delivered | Dead-lettered | Lost | Peak backlog |
+|---|---|---:|---:|---:|---:|---:|
+| in-memory | baseline | 500 | 500 | 0 | 0 | 0 |
+| Redis Pub/Sub | baseline | 500 | 500 | 0 | 0 | 0 |
+| Redis Pub/Sub | slow consumer | 4000 | 290 | 0 | **3710** | 0 |
+| Kafka | baseline | 500 | 500 | 0 | 0 | 463 |
+| Kafka | slow consumer | 500 | 500 | 0 | **0** | 498 |
+
+- **Baseline** = a fast consumer that keeps up. Every backend delivers everything: the pipeline works.
+- **Slow consumer** = a worker deliberately slower than the fan-out burst. This is where the backends
+  diverge.
+
+## Headline: durable log vs best-effort push
+
+Under a consumer that can't keep up, the two backends do **opposite** things:
+
+- **Redis Pub/Sub loses messages.** It is fire-and-forget with no durable backlog. Once the slow
+  subscriber's server-side output buffer overflows, Redis **disconnects the subscriber**, and every
+  message published after that is gone. Here ~93% (3710/4000) never arrived — measured as real loss,
+  because those delivery ids were expected but never observed.
+- **Kafka loses nothing; it accumulates backlog.** The durable log retains every delivery, so a slow
+  consumer builds **consumer-group lag** (peak ~498 — nearly the whole burst waiting) and drains it
+  once it catches up. Zero loss.
+
+That is the core trade-off the harness exists to make concrete: **Redis trades durability for
+simplicity and pays in loss under stress; Kafka trades simplicity for a durable log and pays in
+latency/backlog instead of loss.**
+
+## What retry does — and does not — fix
+
+Retry is the **correctness** story, orthogonal to the loss-vs-backlog story above. Measured on the
+in-memory bus (which redelivers on `RETRY`), a downstream that fails each delivery once then succeeds:
+
+| Config | Fan-out | Delivered | Lost |
+|---|---:|---:|---:|
+| With retries (max 3 attempts) | 50 | 50 | 0 |
+| Without retries (max 1 attempt) | 50 | 0 | 50 |
+
+Retry recovers **transient handler/downstream failures** — a delivered message whose processing failed
+is redelivered until it succeeds. It does **not** help Redis's slow-consumer loss: those messages were
+dropped by the broker and never reached a handler, so there is nothing to retry (and no backlog to
+redeliver from). Retry only helps on backends that can redeliver, and only for failures that occur
+*after* delivery.
+
+## Measurement notes and honest caveats
+
+- **Loss is edge-measured**, via set difference `expected − successful − deadLettered`. A success or
+  dead-letter recorded for an id that was never expected cannot mask a genuinely lost delivery.
+- **The slow-consumer fan-out differs by backend (4000 for Redis, 500 for Kafka), on purpose.** Redis
+  only drops once its output buffer decisively overflows, which needs a large burst; Kafka's durable
+  log makes even a small slow burst legible while staying drainable within test time. Forcing an
+  identical magnitude either fails to stress Redis or overruns Kafka's test budget — itself a finding:
+  the backends have different loss thresholds, so "identical config" does not mean "identical stress."
+- **Redis's loss is nondeterministic.** The exact number varies run to run (it has been anywhere from
+  ~1150 to ~3900 in different runs) because whether the buffer exceeds its limit at a given instant
+  depends on scheduling. Unpredictable loss under overload *is* the property of best-effort pub/sub.
+- **Kafka's peak backlog is inflated by commit-per-message.** Even the baseline shows ~463: the adapter
+  `commitSync`es after each ACK (a per-message round trip), so the log holds a few hundred uncommitted
+  records at peak regardless of the worker delay. The backlog is real (the durable log is holding
+  them), but the number reflects commit latency as much as consumer slowness. Batched commits would
+  lower it.
+- **In-memory has no slow-consumer row** because it dispatches synchronously — there is no backlog and
+  no loss to measure; it serves as the "the pipeline is correct" control.
+
+## Backend guidance (from these runs, plus declared semantics)
+
+- **Choose Kafka (or any durable log)** when losing a message is unacceptable and you can tolerate
+  latency/backlog under load — the log absorbs slow consumers and bursts, and lag is an actionable
+  autoscaling signal.
+- **Choose Redis Pub/Sub** only when best-effort is genuinely acceptable (live dashboards, presence,
+  cache invalidation) — it is simple and low-latency, but a slow or disconnected consumer silently
+  loses messages and there is no replay.
+- **Idempotency is not optional** on either. The delivery model is at-least-once with idempotent
+  delivery; a deterministic idempotency key lets workers suppress duplicate side effects without hiding
+  loss. No backend here provides end-to-end exactly-once — Kafka's guarantees are internal to Kafka;
+  external side effects still need application idempotency.
