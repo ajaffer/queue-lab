@@ -8,11 +8,15 @@ package com.queuelab.ledger;
  * @param deadLettered     distinct deliveries routed to the dead-letter path
  * @param duplicates       duplicate delivery attempts suppressed by idempotency
  * @param lost             {@code expected - uniqueSuccessful - deadLettered}
+ * @param p50LatencyMillis median publish-to-delivery latency of successful deliveries, in milliseconds
+ * @param p99LatencyMillis 99th-percentile publish-to-delivery latency, in milliseconds
  */
 public record LedgerSnapshot(
     long expected,
     long uniqueSuccessful,
     long deadLettered,
     long duplicates,
-    long lost
+    long lost,
+    long p50LatencyMillis,
+    long p99LatencyMillis
 ) {}

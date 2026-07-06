@@ -7,7 +7,30 @@ observed successful and dead-lettered ids in the result ledger — not from any 
 Reproduce with `./mvnw verify` (unit tests run Docker-free via `./mvnw test`; the measured runs below
 are the Testcontainers integration tests under `verify`).
 
-## Measured results
+## Apples-to-apples: identical load, fixed window
+
+The fairest comparison runs the **identical** slow-consumer load on both backends and measures at the
+**same fixed wall-clock instant** (rather than waiting for each to settle — which a durable backend
+never does quickly, because it never drops). Same load (fan-out 4000, 100ms worker), same 30s window:
+
+| Backend | Delivered | Permanent loss | Recoverable backlog | p50 latency | p99 latency |
+|---|---:|---:|---:|---:|---:|
+| Redis Pub/Sub | 290 | **3710** | 0 | 14.9 s | 29.6 s |
+| Kafka | 278 | **0** | **3722** | 14.9 s | 29.6 s |
+
+Both delivered ~280 in the window (same slow worker), so the *delivered* messages saw the same
+queueing latency. The difference is entirely in the **shortfall of ~3710**: on Redis it is
+**permanent loss** — the broker dropped it, there is nothing to recover; on Kafka it is **recoverable
+backlog** — every one is still in the durable log and will be delivered once the consumer catches up
+(at even higher latency). Same number, opposite meaning.
+
+(`permanent loss = shortfall − backlog`, `recoverable backlog = min(shortfall, backlog)`, computed
+from the edge-measured shortfall and the observed consumer-group lag.)
+
+## Settle-to-completion results
+
+These run each scenario until it settles (drained, or dropped and quiescent), so the numbers are
+per-backend rather than identical-load.
 
 | Backend | Scenario | Fan-out | Delivered | Dead-lettered | Lost | Peak backlog |
 |---|---|---:|---:|---:|---:|---:|
@@ -57,11 +80,11 @@ redeliver from). Retry only helps on backends that can redeliver, and only for f
 
 - **Loss is edge-measured**, via set difference `expected − successful − deadLettered`. A success or
   dead-letter recorded for an id that was never expected cannot mask a genuinely lost delivery.
-- **The slow-consumer fan-out differs by backend (4000 for Redis, 500 for Kafka), on purpose.** Redis
-  only drops once its output buffer decisively overflows, which needs a large burst; Kafka's durable
-  log makes even a small slow burst legible while staying drainable within test time. Forcing an
-  identical magnitude either fails to stress Redis or overruns Kafka's test budget — itself a finding:
-  the backends have different loss thresholds, so "identical config" does not mean "identical stress."
+- **The settle-to-completion table uses different fan-out per backend (4000 for Redis, 500 for Kafka).**
+  Redis only drops once its buffer decisively overflows (needs a large burst); a durable backend never
+  settles quickly because it never drops — draining 4000 at 100ms would take ~400 s. The
+  identical-load, fixed-window table above is the fair comparison precisely because it sidesteps this:
+  measuring at a fixed instant lets both run the same load without waiting for Kafka to fully drain.
 - **Redis's loss is nondeterministic.** The exact number varies run to run (it has been anywhere from
   ~1150 to ~3900 in different runs) because whether the buffer exceeds its limit at a given instant
   depends on scheduling. Unpredictable loss under overload *is* the property of best-effort pub/sub.

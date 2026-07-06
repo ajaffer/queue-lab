@@ -1,8 +1,13 @@
 package com.queuelab.ledger;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentMap;
 
 /**
@@ -25,12 +30,14 @@ public final class ResultLedger {
   private final Set<String> success;
   private final Set<String> deadLettered;
   private final ConcurrentMap<String, Integer> duplicatedCounts;
+  private final Queue<Long> latenciesMillis;
 
   public ResultLedger() {
     this.expected = ConcurrentHashMap.newKeySet();
     this.success = ConcurrentHashMap.newKeySet();
     this.deadLettered = ConcurrentHashMap.newKeySet();
     this.duplicatedCounts = new ConcurrentHashMap<>();
+    this.latenciesMillis = new ConcurrentLinkedQueue<>();
   }
 
   /** Records that fan-out created an expected delivery with this id. */
@@ -53,12 +60,28 @@ public final class ResultLedger {
     duplicatedCounts.merge(idempotencyKey, 1, Integer::sum);
   }
 
+  /** Records the publish-to-delivery latency of a successful delivery, in milliseconds. */
+  public void recordLatency(long millis) {
+    latenciesMillis.add(millis);
+  }
+
   /** Returns a point-in-time snapshot; loss is the expected ids neither delivered nor dead-lettered. */
   public LedgerSnapshot snapshot() {
     long duplicates = duplicatedCounts.values().stream().mapToInt(Integer::intValue).sum();
     Set<String> lost = new HashSet<>(expected);
     lost.removeAll(success);
     lost.removeAll(deadLettered);
-    return new LedgerSnapshot(expected.size(), success.size(), deadLettered.size(), duplicates, lost.size());
+    List<Long> latencies = new ArrayList<>(latenciesMillis);
+    Collections.sort(latencies);
+    return new LedgerSnapshot(expected.size(), success.size(), deadLettered.size(), duplicates,
+        lost.size(), percentile(latencies, 50), percentile(latencies, 99));
+  }
+
+  private static long percentile(List<Long> sorted, int percentile) {
+    if (sorted.isEmpty()) {
+      return 0;
+    }
+    int index = (int) Math.ceil(percentile / 100.0 * sorted.size()) - 1;
+    return sorted.get(Math.max(0, Math.min(index, sorted.size() - 1)));
   }
 }

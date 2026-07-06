@@ -8,6 +8,7 @@ import com.queuelab.codec.JsonCodec;
 import com.queuelab.domain.Delivery;
 import com.queuelab.domain.IdempotencyKey;
 import com.queuelab.ledger.ResultLedger;
+import java.time.Duration;
 
 /**
  * Consumes deliveries, suppresses duplicates, performs the simulated downstream delivery, and records
@@ -49,6 +50,7 @@ public final class DeliveryWorker implements MessageHandler {
     return switch (downstream.deliver(delivery, attempt.attemptNumber())) {
       case DELIVERED -> {
         ledger.recordSuccessful(deliveryId);
+        ledger.recordLatency(Duration.between(delivery.createdAt(), attempt.receivedAt()).toMillis());
         deliveredIds.recordDelivered(idempotencyKey);
         yield HandlerResult.ACK;
       }

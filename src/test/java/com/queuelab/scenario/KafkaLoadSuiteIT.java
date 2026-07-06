@@ -40,7 +40,7 @@ class KafkaLoadSuiteIT {
     assertThat(result.expected()).isEqualTo(FAN_OUT);
     assertThat(result.successful()).isEqualTo(FAN_OUT);
     assertThat(result.lost()).isZero();
-    assertThat(result.peakBacklog()).isGreaterThan(0);
+    assertThat(result.backlog()).isGreaterThan(0);
   }
 
   private static ScenarioResult run(Scenario scenario) {
