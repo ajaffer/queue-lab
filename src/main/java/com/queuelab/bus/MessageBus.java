@@ -12,7 +12,7 @@ package com.queuelab.bus;
  * idempotent. Acknowledgement and retry are driven solely by the {@link HandlerResult} a
  * {@link MessageHandler} returns.
  */
-public interface MessageBus {
+public interface MessageBus extends AutoCloseable {
 
   /**
    * Publishes a message to a topic.

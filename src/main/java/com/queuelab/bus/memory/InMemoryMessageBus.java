@@ -97,6 +97,11 @@ public final class InMemoryMessageBus implements MessageBus {
     return backendName;
   }
 
+  @Override
+  //No resources to release; the in-memory bus holds only heap state
+  public void close() {
+  }
+
   private void deliver(Registration registration, MessageEnvelope envelope) {
     int maxAttempts = registration.options.maxDeliveryAttempts();
     Duration ackDeadline = registration.options.ackDeadline();
