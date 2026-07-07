@@ -1,19 +1,16 @@
 # queue-lab architecture diagrams
 
-These diagrams use [Mermaid](https://mermaid.js.org/), which GitHub renders inline in Markdown — no
-tooling needed. They are kept current as each phase lands; the legend marks what is **coded** today
-versus **planned** for later phases.
-
-**Status shown:** Phase 0 (skeleton, domain records) and Phase 1 (the `MessageBus` contract, its
-in-memory adapter, `SubscriberRegistry`, `IdempotencyKey`) are coded. The ingestion → fan-out →
-delivery pipeline and the real backends (Kafka, Redis, …) arrive in Phase 2+.
+**Status shown:** Phases 0–2 are coded — the domain records, the `MessageBus` contract with its
+in-memory, Redis, and Kafka adapters, `SubscriberRegistry`/`IdempotencyKey`, and the full
+ingestion → fan-out → delivery pipeline with retry/DLQ and a durable idempotency store. The
+remaining backends (SQS, Kinesis, RabbitMQ, Pub/Sub) are next.
 
 ---
 
 ## 1. The messaging contract as coded (Phase 1)
 
 One `MessageBus` port models publish/ack/retry/DLQ so every backend runs the same workload. Today
-only the in-memory adapter exists, used to validate the contract before real backends.
+the in-memory, Redis, and Kafka adapters are implemented.
 
 ```mermaid
 classDiagram
@@ -45,7 +42,15 @@ classDiagram
     +unsubscribe() void
   }
   class InMemoryMessageBus {
-    dispatches synchronously
+    synchronous dispatch
+  }
+  class RedisPubSubMessageBus {
+    async push
+    best-effort lossy
+  }  
+  class KafkaMessageBus {
+    async poll loop
+    durable backlog
   }
 
   class MessageEnvelope {
@@ -110,6 +115,8 @@ classDiagram
   }
 
   MessageBus <|.. InMemoryMessageBus
+  MessageBus <|.. RedisPubSubMessageBus
+  MessageBus <|.. KafkaMessageBus
   SubscriberRegistry <|.. InMemorySubscriberRegistry
 
   MessageBus ..> Subscription : subscribe() returns
@@ -139,14 +146,14 @@ delivery so celebrity fan-out (one event → thousands of deliveries) never bloc
 ```mermaid
 flowchart TB
   LG[Load Generator]:::planned
-  HTTP["HTTP POST /events"]:::planned
-  ING[Ingestion API]:::planned
+  HTTP["HTTP POST /events"]:::done
+  ING[Ingestion API]:::done
   BUS1{{"MessageBus — events topic"}}:::done
-  FAN[Fan-out Service]:::planned
+  FAN[Fan-out Service]:::done
   REG[SubscriberRegistry]:::done
   BUS2{{"MessageBus — deliveries topic"}}:::done
-  WORK[Delivery Workers]:::planned
-  LED[(Result Ledger)]:::planned
+  WORK[Delivery Workers]:::done
+  LED[(Result Ledger)]:::done
   MET[["Metrics: Micrometer → Prometheus → Grafana"]]:::planned
 
   LG --> HTTP --> ING -->|publish Event| BUS1 -->|consume| FAN
@@ -159,7 +166,8 @@ flowchart TB
   classDef planned fill:#eeeeee,stroke:#9e9e9e,color:#555,stroke-dasharray: 4 3
 ```
 
-**Legend** — <span>🟩 coded</span> (Phase 0–1): the `MessageBus` contract + in-memory adapter and the
-`SubscriberRegistry`. <span>⬜ planned</span> (Phase 2+): ingestion API, fan-out service, delivery
-workers, result ledger, load generator, metrics wiring, and the real Kafka/Redis/SQS/Kinesis/RabbitMQ/
-Pub-Sub adapters behind the same `MessageBus` swap point.
+**Legend** — <span>🟩 coded</span> (Phases 0–2): the `MessageBus` contract with its in-memory, Redis,
+and Kafka adapters, the `SubscriberRegistry`, and the ingestion → fan-out → delivery pipeline (with
+retry/DLQ and a durable idempotency store). <span>⬜ planned</span>: a standalone load generator,
+Grafana dashboards, and the remaining SQS/Kinesis/RabbitMQ/Pub-Sub adapters behind the same
+`MessageBus` swap point.
