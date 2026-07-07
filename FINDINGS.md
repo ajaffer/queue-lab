@@ -76,6 +76,36 @@ dropped by the broker and never reached a handler, so there is nothing to retry 
 redeliver from). Retry only helps on backends that can redeliver, and only for failures that occur
 *after* delivery.
 
+### Retry, DLQ, and idempotency on Kafka
+
+Kafka implements the full path with the **retry-topic pattern**: a `RETRY` re-produces the record to
+the same topic with an incremented attempt count in a Kafka header; when the attempt budget is
+exhausted the record goes to a `<topic>.DLQ`; an explicit `DLQ` result goes straight there. The
+re-produce is durable *before* the offset commit, so a crash re-delivers rather than losing the retry.
+Measured against real Kafka:
+
+| Case | Outcome |
+|---|---|
+| Transient failure, then success | re-attempted via the header, delivered **exactly once**, duplicates = 0 |
+| Always retryable, max 3 attempts | attempt climbs 1 → 2 → 3, then dead-lettered (retries exhausted) |
+| Explicit DLQ | dead-lettered immediately |
+
+The idempotency rule that makes this correct: **a *failed* attempt marks nothing (mark-on-success), so
+its redelivery re-runs; a *succeeded* delivery is marked, so any later redelivery is suppressed.** That
+single rule is the whole distinction between "retry me" and "you already did this."
+
+Two things it makes concrete about "exactly-once":
+
+- **The idempotency store must be as durable as the guarantee.** An in-memory delivered-id store forgets
+  on a worker crash, so a post-crash redelivery re-runs the side effect; a Redis-backed store survives
+  (shown by the store's durability tests). This is why a real backend gets the durable store.
+- **Exactly-once *effect* only exists when the effect is a keyed write you control.** The
+  `INSERT ... ON CONFLICT DO NOTHING` model folds the effect and the dedup into one atomic write — a
+  16-thread race applies it exactly once. For an **external** effect (email, webhook, push) there is no
+  such atomic write: you get **at-least-once + idempotency**, with a residual crash window between the
+  effect and the mark that only an idempotent downstream can close. "Exactly-once delivery" of an
+  external side effect is not achievable — the engineering is at-least-once plus idempotent effects.
+
 ## Measurement notes and honest caveats
 
 - **Loss is edge-measured**, via set difference `expected − successful − deadLettered`. A success or
