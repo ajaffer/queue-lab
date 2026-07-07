@@ -2,6 +2,7 @@ package com.queuelab.bus.kafka;
 
 import com.queuelab.bus.*;
 import com.queuelab.codec.JsonCodec;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.producer.KafkaProducer;
@@ -9,11 +10,13 @@ import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.WakeupException;
+import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.*;
@@ -49,6 +52,8 @@ public final class KafkaMessageBus implements MessageBus {
   private volatile boolean running = true;
 
   private static final JsonCodec<MessageEnvelope> CODEC = new JsonCodec<>(MessageEnvelope.class);
+  private static final String ATTEMPT_HEADER = "attempt";
+  private static final String DLQ_SUFFIX = ".DLQ";
 
   public KafkaMessageBus(String bootstrapServers) {
     this(bootstrapServers, Clock.systemUTC());
@@ -97,15 +102,11 @@ public final class KafkaMessageBus implements MessageBus {
           var records = consumer.poll(Duration.ofMillis(200));
           for (var record : records) {
             stats.recordConsumed();
+            int attempt = attemptOf(record);
             MessageEnvelope env = CODEC.decode(record.value());
-            HandlerResult r = handler.handle(
-                new DeliveryAttempt(env, 1, clock.instant(), Duration.ofSeconds(1)));
-            stats.recordAcknowledged();
-            if (r == HandlerResult.ACK) {
-              consumer.commitSync(Map.of(new TopicPartition(record.topic(), record.partition()),
-                  new OffsetAndMetadata(record.offset() + 1)));
-            }
-            // TODO retry/DLQ
+            HandlerResult result = handler.handle(
+                new DeliveryAttempt(env, attempt, clock.instant(), options.ackDeadline()));
+            handleResult(consumer, topic, record, attempt, result, options, stats);
           }
           updateLag(consumer, stats);
         }
@@ -145,6 +146,63 @@ public final class KafkaMessageBus implements MessageBus {
     stats.setBacklog(lag);
   }
 
+  private void handleResult(KafkaConsumer<String, byte[]> consumer, String topic,
+      ConsumerRecord<String, byte[]> record, int attempt, HandlerResult result,
+      SubscriptionOptions options, MutableStats stats) {
+    switch (result) {
+      case ACK -> stats.recordAcknowledged();
+      case RETRY -> {
+        stats.recordRetried();
+        if (attempt >= options.maxDeliveryAttempts()) {
+          sendSync(dlqRecord(topic, record));
+          stats.recordRetriesExhausted();
+        } else {
+          sendSync(retryRecord(topic, record, attempt + 1));
+        }
+      }
+      case DLQ -> {
+        sendSync(dlqRecord(topic, record));
+        stats.recordDeadLettered();
+      }
+    }
+    // Produce (above) is durable before we commit: a crash after producing but before commit
+    // redelivers the original (at-least-once for the retry itself), never loses it.
+    commit(consumer, record);
+  }
+
+  private void sendSync(ProducerRecord<String, byte[]> record) {
+    try {
+      producer.send(record).get();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("interrupted producing to " + record.topic(), e);
+    } catch (ExecutionException e) {
+      throw new IllegalStateException("failed producing to " + record.topic(), e.getCause());
+    }
+  }
+
+  private static int attemptOf(ConsumerRecord<String, byte[]> record) {
+    Header header = record.headers().lastHeader(ATTEMPT_HEADER);
+    return header == null ? 1 : Integer.parseInt(new String(header.value(), StandardCharsets.UTF_8));
+  }
+
+  private static ProducerRecord<String, byte[]> retryRecord(String topic,
+      ConsumerRecord<String, byte[]> record, int nextAttempt) {
+    ProducerRecord<String, byte[]> retry = new ProducerRecord<>(topic, record.key(), record.value());
+    retry.headers().add(ATTEMPT_HEADER, String.valueOf(nextAttempt).getBytes(StandardCharsets.UTF_8));
+    return retry;
+  }
+
+  private static ProducerRecord<String, byte[]> dlqRecord(String topic,
+      ConsumerRecord<String, byte[]> record) {
+    return new ProducerRecord<>(topic + DLQ_SUFFIX, record.key(), record.value());
+  }
+
+  private static void commit(KafkaConsumer<String, byte[]> consumer,
+      ConsumerRecord<String, byte[]> record) {
+    consumer.commitSync(Map.of(new TopicPartition(record.topic(), record.partition()),
+        new OffsetAndMetadata(record.offset() + 1)));
+  }
 
   private Collection<Registration> registrationsFor(String topic) {
     return registrationsByTopic.getOrDefault(topic, Map.of()).values();
@@ -166,6 +224,7 @@ public final class KafkaMessageBus implements MessageBus {
         .durable(true)
         .replayable(true)
         .supportsOrderingKey(true)
+        .supportsDeadLetterQueue(true)
         .build();
   }
 
@@ -220,6 +279,9 @@ public final class KafkaMessageBus implements MessageBus {
     private final AtomicLong published = new AtomicLong();
     private final AtomicLong consumed = new AtomicLong();
     private final AtomicLong acknowledged = new AtomicLong();
+    private final AtomicLong retried = new AtomicLong();
+    private final AtomicLong deadLettered = new AtomicLong();
+    private final AtomicLong retriesExhausted = new AtomicLong();
     private final AtomicLong backlog = new AtomicLong();
 
     private void setBacklog(long value) {
@@ -238,9 +300,21 @@ public final class KafkaMessageBus implements MessageBus {
       acknowledged.incrementAndGet();
     }
 
+    private void recordRetried() {
+      retried.incrementAndGet();
+    }
+
+    private void recordDeadLettered() {
+      deadLettered.incrementAndGet();
+    }
+
+    private void recordRetriesExhausted() {
+      retriesExhausted.incrementAndGet();
+    }
+
     private BusStats snapshot() {
-      return new BusStats(published.get(), consumed.get(), acknowledged.get(), 0L,
-              0L, 0L, 0L, backlog.get(), 0.0);
+      return new BusStats(published.get(), consumed.get(), acknowledged.get(), retried.get(),
+              deadLettered.get(), retriesExhausted.get(), 0L, backlog.get(), 0.0);
     }
   }
 }

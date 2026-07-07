@@ -5,6 +5,7 @@ import com.queuelab.bus.memory.InMemoryMessageBus;
 import com.queuelab.bus.redis.RedisPubSubMessageBus;
 import com.queuelab.delivery.DeliveredIdStore;
 import com.queuelab.delivery.InMemoryDeliveredIdStore;
+import com.queuelab.delivery.RedisDeliveredIdStore;
 import com.queuelab.delivery.DeliveryOutcome;
 import com.queuelab.delivery.DeliveryWorker;
 import com.queuelab.delivery.Downstream;
@@ -57,8 +58,15 @@ public class PipelineConfig {
   }
 
   @Bean
-  DeliveredIdStore deliveredIdStore() {
-    return new InMemoryDeliveredIdStore();
+  DeliveredIdStore deliveredIdStore(
+      @Value("${queue-lab.backend:in-memory}") String backend,
+      @Value("${queue-lab.redis.host:localhost}") String redisHost,
+      @Value("${queue-lab.redis.port:6379}") int redisPort) {
+    // A durable store is needed with a real backend so idempotency survives a worker restart;
+    // in-memory is fine for the default in-process backend.
+    return "in-memory".equals(backend)
+        ? new InMemoryDeliveredIdStore()
+        : new RedisDeliveredIdStore(redisHost, redisPort);
   }
 
   @Bean
