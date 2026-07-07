@@ -26,7 +26,7 @@ class DeliveryWorkerTest {
   @Test
   void successfulDelivery_isAckedRecordedAndMarked() {
     ResultLedger ledger = new ResultLedger();
-    DeliveredIdStore deliveredIds = new DeliveredIdStore();
+    DeliveredIdStore deliveredIds = new InMemoryDeliveredIdStore();
     DeliveryWorker worker = new DeliveryWorker(deliveredIds, ledger, (d, n) -> DeliveryOutcome.DELIVERED);
     ledger.recordExpected("d1");
 
@@ -42,7 +42,7 @@ class DeliveryWorkerTest {
   @Test
   void duplicateAfterSuccess_isSuppressedWithoutCallingDownstream() {
     ResultLedger ledger = new ResultLedger();
-    DeliveredIdStore deliveredIds = new DeliveredIdStore();
+    DeliveredIdStore deliveredIds = new InMemoryDeliveredIdStore();
     AtomicInteger downstreamCalls = new AtomicInteger();
     DeliveryWorker worker = new DeliveryWorker(deliveredIds, ledger, (d, n) -> {
       downstreamCalls.incrementAndGet();
@@ -63,7 +63,7 @@ class DeliveryWorkerTest {
   @Test
   void retryableFailure_returnsRetryAndIsRetriedNotSuppressed() {
     ResultLedger ledger = new ResultLedger();
-    DeliveredIdStore deliveredIds = new DeliveredIdStore();
+    DeliveredIdStore deliveredIds = new InMemoryDeliveredIdStore();
     DeliveryWorker worker = new DeliveryWorker(deliveredIds, ledger,
         (d, n) -> n < 2 ? DeliveryOutcome.RETRYABLE_FAILURE : DeliveryOutcome.DELIVERED);
     ledger.recordExpected("d1");
@@ -81,7 +81,7 @@ class DeliveryWorkerTest {
   @Test
   void permanentFailure_isDeadLetteredAndDlq() {
     ResultLedger ledger = new ResultLedger();
-    DeliveredIdStore deliveredIds = new DeliveredIdStore();
+    DeliveredIdStore deliveredIds = new InMemoryDeliveredIdStore();
     DeliveryWorker worker = new DeliveryWorker(deliveredIds, ledger,
         (d, n) -> DeliveryOutcome.PERMANENT_FAILURE);
     ledger.recordExpected("d1");

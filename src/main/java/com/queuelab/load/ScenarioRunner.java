@@ -6,8 +6,8 @@ import com.queuelab.bus.PublishOptions;
 import com.queuelab.bus.SubscriberId;
 import com.queuelab.bus.SubscriptionOptions;
 import com.queuelab.codec.JsonCodec;
-import com.queuelab.delivery.DeliveredIdStore;
 import com.queuelab.delivery.DeliveryOutcome;
+import com.queuelab.delivery.InMemoryDeliveredIdStore;
 import com.queuelab.delivery.DeliveryWorker;
 import com.queuelab.delivery.Downstream;
 import com.queuelab.domain.Event;
@@ -68,7 +68,7 @@ public final class ScenarioRunner {
   private ResultLedger startRun(MessageBus bus, Scenario scenario) {
     ResultLedger ledger = new ResultLedger();
     DeliveryWorker worker =
-        new DeliveryWorker(new DeliveredIdStore(), ledger, slowConsumer(scenario.workerDelay()));
+        new DeliveryWorker(new InMemoryDeliveredIdStore(), ledger, slowConsumer(scenario.workerDelay()));
     FanOutService fanOut =
         new FanOutService(bus, new InMemorySubscriberRegistry(), ledger, clock);
     bus.subscribe(Topics.DELIVERIES, WORKERS, worker, SubscriptionOptions.defaults());

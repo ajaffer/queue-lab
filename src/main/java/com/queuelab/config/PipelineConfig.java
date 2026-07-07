@@ -4,6 +4,7 @@ import com.queuelab.bus.MessageBus;
 import com.queuelab.bus.memory.InMemoryMessageBus;
 import com.queuelab.bus.redis.RedisPubSubMessageBus;
 import com.queuelab.delivery.DeliveredIdStore;
+import com.queuelab.delivery.InMemoryDeliveredIdStore;
 import com.queuelab.delivery.DeliveryOutcome;
 import com.queuelab.delivery.DeliveryWorker;
 import com.queuelab.delivery.Downstream;
@@ -57,7 +58,7 @@ public class PipelineConfig {
 
   @Bean
   DeliveredIdStore deliveredIdStore() {
-    return new DeliveredIdStore();
+    return new InMemoryDeliveredIdStore();
   }
 
   @Bean

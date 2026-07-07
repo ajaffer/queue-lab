@@ -1,34 +1,28 @@
 package com.queuelab.delivery;
 
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-
 /**
- * Tracks which idempotency keys have already been <em>successfully</em> delivered, so a redelivery of
- * something that already succeeded can be suppressed without hiding genuine loss.
+ * Tracks which idempotency keys have already been <em>successfully</em> delivered, so a redelivered
+ * attempt of something that already succeeded can be suppressed without hiding genuine loss.
  *
- * <p>Delivery workers call {@link #wasDelivered(String)} on entry: a {@code true} result means
- * "already delivered — record a duplicate and ack without repeating the side effect." Only after the
- * downstream call succeeds do they call {@link #recordDelivered(String)}. Marking on success (not on
- * attempt) is what lets a retryable failure be re-attempted on redelivery instead of being mistaken
- * for a duplicate.
+ * <p>Workers call {@link #wasDelivered(String)} on entry and {@link #recordDelivered(String)} only
+ * after the downstream call succeeds (mark-on-success): a retryable failure is re-attempted on
+ * redelivery, while a redelivery of an already-succeeded delivery is suppressed.
  *
- * <p>Backed by a concurrent set. Note that {@code wasDelivered} + {@code recordDelivered} is not a
- * single atomic operation, so two concurrent redeliveries of the same key could both deliver — a
- * non-issue with one consumer per key (the at-least-once model), and the classic reason at-least-once
- * is not exactly-once.
+ * <p>The store must be as durable as the guarantee you want. An in-memory store dedups only within a
+ * process lifetime, so a redelivery arriving after a worker crash re-runs the side effect; a durable
+ * store (e.g. Redis-backed) suppresses across restarts. Even then, the gap between performing the side
+ * effect and recording the key is only fully closed when the side effect is itself idempotent or is
+ * written atomically with the key.
  */
-public final class DeliveredIdStore {
-
-  private final Set<String> seenKeys = ConcurrentHashMap.newKeySet();
+public interface DeliveredIdStore extends AutoCloseable {
 
   /** Whether {@code idempotencyKey} has already been recorded as successfully delivered. */
-  public boolean wasDelivered(String idempotencyKey) {
-    return seenKeys.contains(idempotencyKey);
-  }
+  boolean wasDelivered(String idempotencyKey);
 
   /** Records that {@code idempotencyKey} has been successfully delivered. Safe to call more than once. */
-  public void recordDelivered(String idempotencyKey) {
-    seenKeys.add(idempotencyKey);
-  }
+  void recordDelivered(String idempotencyKey);
+
+  /** Releases any resources the store holds; a no-op for stores (like in-memory) that hold none. */
+  @Override
+  default void close() {}
 }

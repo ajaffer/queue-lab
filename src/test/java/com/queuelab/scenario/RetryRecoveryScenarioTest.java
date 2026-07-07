@@ -8,8 +8,8 @@ import com.queuelab.bus.SubscriberId;
 import com.queuelab.bus.SubscriptionOptions;
 import com.queuelab.bus.memory.InMemoryMessageBus;
 import com.queuelab.codec.JsonCodec;
-import com.queuelab.delivery.DeliveredIdStore;
 import com.queuelab.delivery.DeliveryOutcome;
+import com.queuelab.delivery.InMemoryDeliveredIdStore;
 import com.queuelab.delivery.DeliveryWorker;
 import com.queuelab.delivery.Downstream;
 import com.queuelab.domain.Event;
@@ -64,7 +64,7 @@ class RetryRecoveryScenarioTest {
   private static LedgerSnapshot runWithMaxAttempts(int maxAttempts, Downstream downstream) {
     InMemoryMessageBus bus = new InMemoryMessageBus();
     ResultLedger ledger = new ResultLedger();
-    DeliveryWorker worker = new DeliveryWorker(new DeliveredIdStore(), ledger, downstream);
+    DeliveryWorker worker = new DeliveryWorker(new InMemoryDeliveredIdStore(), ledger, downstream);
     FanOutService fanOut =
         new FanOutService(bus, new InMemorySubscriberRegistry(), ledger, Clock.systemUTC());
 
